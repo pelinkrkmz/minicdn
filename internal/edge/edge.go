@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/pelinkrkmz/minicdn/internal/cache"
+	"github.com/pelinkrkmz/minicdn/internal/metrics"
+	"github.com/prometheus/client_golang/prometheus"
 )
 
 // Values of the X-Cache response header.
@@ -45,17 +47,19 @@ type Config struct {
 	BehindLB       bool   // trust X-Forwarded-For, which our load balancer sets
 	Origin         *url.URL
 	Cache          *cache.Cache
-	MaxObjectBytes int64            // larger responses are streamed but not cached
-	DefaultTTL     time.Duration    // used when the origin sends no freshness info
-	StaleIfError   time.Duration    // default grace period for serving stale content
-	Now            func() time.Time // nil means time.Now
-	Logger         *slog.Logger     // nil means slog.Default()
+	MaxObjectBytes int64                 // larger responses are streamed but not cached
+	DefaultTTL     time.Duration         // used when the origin sends no freshness info
+	StaleIfError   time.Duration         // default grace period for serving stale content
+	Now            func() time.Time      // nil means time.Now
+	Logger         *slog.Logger          // nil means slog.Default()
+	Metrics        prometheus.Registerer // nil means metrics are not exposed
 }
 
 type Handler struct {
 	cfg     Config
 	proxy   *httputil.ReverseProxy
 	flights flights
+	metrics *instruments
 }
 
 // fetch is the state of one proxied request, shared with the proxy hooks.
@@ -83,6 +87,7 @@ func New(cfg Config) *Handler {
 		cfg.Logger = slog.Default()
 	}
 	h := &Handler{cfg: cfg, flights: flights{cache: cfg.Cache, byKey: make(map[string]*flight)}}
+	h.metrics = newInstruments(cfg.Metrics, cfg.Cache)
 
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.DialContext = (&net.Dialer{Timeout: 5 * time.Second}).DialContext
@@ -94,16 +99,17 @@ func New(cfg Config) *Handler {
 		Rewrite:        h.rewrite,
 		ModifyResponse: h.modifyResponse,
 		ErrorHandler:   h.originError,
-		Transport:      transport,
+		Transport:      originTransport{transport, h.metrics},
 	}
 	return h
 }
 
-func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+func (h *Handler) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == HealthPath {
-		io.WriteString(w, "ok\n")
+		io.WriteString(rw, "ok\n")
 		return
 	}
+	w := &metrics.ResponseWriter{ResponseWriter: rw}
 	if h.cfg.Name != "" {
 		w.Header().Set("X-Edge", h.cfg.Name)
 	}
@@ -111,8 +117,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f := &fetch{client: r, key: cacheKey(r), status: statusBypass}
 
 	defer func() {
+		took := time.Since(start)
+		h.metrics.requests.WithLabelValues(f.status, w.Code()).Inc()
+		h.metrics.duration.WithLabelValues(f.status).Observe(took.Seconds())
+		h.metrics.bytes.Add(float64(w.Bytes))
 		h.cfg.Logger.Info("request", "method", r.Method, "path", r.URL.Path,
-			"cache", f.status, "duration", time.Since(start))
+			"cache", f.status, "code", w.Code(), "duration", took)
 	}()
 
 	if canLookup(r) && h.serveFromCache(w, f) {
@@ -203,6 +213,7 @@ func cacheKey(r *http.Request) string {
 // Purge removes every cached object whose decoded path satisfies match, with
 // all its query strings, and returns how many there were.
 func (h *Handler) Purge(match func(path string) bool) int {
+	h.metrics.purges.Inc()
 	return h.flights.purge(func(key string) bool {
 		escaped, _, _ := strings.Cut(key, "?")
 		path, err := url.PathUnescape(escaped)

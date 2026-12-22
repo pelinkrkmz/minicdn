@@ -48,6 +48,7 @@ type Cache struct {
 	mu       sync.Mutex
 	maxBytes int64
 	used     int64
+	evicted  uint64
 	order    *list.List // front = most recently used
 	items    map[string]*list.Element
 	now      func() time.Time
@@ -123,6 +124,7 @@ func (c *Cache) Set(key string, e *Entry) bool {
 	}
 	for c.used+size > c.maxBytes {
 		c.remove(c.order.Back())
+		c.evicted++
 	}
 	c.items[key] = c.order.PushFront(&item{key: key, entry: e, size: size})
 	c.used += size
@@ -160,6 +162,13 @@ func (c *Cache) Usage() (entries int, bytes int64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return len(c.items), c.used
+}
+
+// Evictions returns how many entries were removed to make room for others.
+func (c *Cache) Evictions() uint64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.evicted
 }
 
 // remove must be called with mu held.

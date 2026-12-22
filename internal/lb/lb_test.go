@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/prometheus/client_golang/prometheus/testutil"
 )
 
 type cluster struct {
@@ -31,7 +33,7 @@ func newCluster(t *testing.T, n int, h http.HandlerFunc) *cluster {
 		c.servers[s.Listener.Addr().String()] = s
 		addrs = append(addrs, s.Listener.Addr().String())
 	}
-	c.b = New(addrs, 10, slog.New(slog.DiscardHandler))
+	c.b = New(addrs, 10, slog.New(slog.DiscardHandler), nil)
 	front := httptest.NewServer(c.b)
 	t.Cleanup(front.Close)
 	c.url = front.URL
@@ -83,6 +85,12 @@ func TestFailoverAndRecovery(t *testing.T) {
 	}
 	if c.b.healthy[owner].Load() {
 		t.Error("dead edge still marked healthy")
+	}
+	if n := testutil.ToFloat64(c.b.up.WithLabelValues(owner)); n != 0 {
+		t.Errorf("up metric of the dead edge = %v", n)
+	}
+	if n := testutil.ToFloat64(c.b.retries); n != 1 {
+		t.Errorf("retries = %v, want 1", n)
 	}
 	if e, status, _ := c.do("POST", "/x", "data"); status != 200 || e != next {
 		t.Errorf("POST after failure: status %d from %s", status, e)

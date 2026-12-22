@@ -1,0 +1,6 @@
+apiVersion: 1
+providers:
+  - name: minicdn
+    type: file
+    options:
+      path: ${MINICDN_DASHBOARDS} # set by cmd/demo

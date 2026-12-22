@@ -15,7 +15,10 @@ import (
 	"time"
 
 	"github.com/pelinkrkmz/minicdn/internal/edge"
+	"github.com/pelinkrkmz/minicdn/internal/metrics"
 	"github.com/pelinkrkmz/minicdn/internal/ring"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promauto"
 )
 
 type Balancer struct {
@@ -24,16 +27,37 @@ type Balancer struct {
 	transport http.RoundTripper
 	proxy     *httputil.ReverseProxy
 	logger    *slog.Logger
+
+	requests *prometheus.CounterVec
+	duration prometheus.Histogram
+	retries  prometheus.Counter
+	up       *prometheus.GaugeVec
 }
 
 // New returns a balancer for the given edge addresses (host:port). Edges count
 // as healthy until proven otherwise. maxConns limits the connections per edge;
-// further requests queue instead of flooding it with new connections.
-func New(edges []string, maxConns int, logger *slog.Logger) *Balancer {
+// further requests queue instead of flooding it with new connections. reg may
+// be nil.
+func New(edges []string, maxConns int, logger *slog.Logger, reg prometheus.Registerer) *Balancer {
 	b := &Balancer{ring: ring.New(edges...), healthy: make(map[string]*atomic.Bool), logger: logger}
+	f := promauto.With(reg)
+	b.requests = f.NewCounterVec(prometheus.CounterOpts{
+		Name: "minicdn_lb_requests_total", Help: "Requests by status code.",
+	}, []string{"code"})
+	b.duration = f.NewHistogram(prometheus.HistogramOpts{
+		Name: "minicdn_lb_request_duration_seconds", Help: "Time to answer a client request completely.",
+		Buckets: metrics.DurationBuckets,
+	})
+	b.retries = f.NewCounter(prometheus.CounterOpts{
+		Name: "minicdn_lb_retries_total", Help: "Requests repeated on another edge.",
+	})
+	b.up = f.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "minicdn_lb_edge_up", Help: "1 if the load balancer considers the edge healthy.",
+	}, []string{"edge"})
 	for _, e := range edges {
 		b.healthy[e] = new(atomic.Bool)
 		b.healthy[e].Store(true)
+		b.up.WithLabelValues(e).Set(1)
 	}
 	t := http.DefaultTransport.(*http.Transport).Clone()
 	t.Proxy = nil
@@ -64,7 +88,15 @@ func New(edges []string, maxConns int, logger *slog.Logger) *Balancer {
 	return b
 }
 
-func (b *Balancer) ServeHTTP(w http.ResponseWriter, r *http.Request) { b.proxy.ServeHTTP(w, r) }
+func (b *Balancer) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
+	start := time.Now()
+	w := &metrics.ResponseWriter{ResponseWriter: rw}
+	defer func() {
+		b.requests.WithLabelValues(w.Code()).Inc()
+		b.duration.Observe(time.Since(start).Seconds())
+	}()
+	b.proxy.ServeHTTP(w, r)
+}
 
 // candidates lists the healthy edges for path in ring order, followed by the
 // unhealthy ones as a last resort: the health state may be out of date.
@@ -85,7 +117,10 @@ func (b *Balancer) RoundTrip(r *http.Request) (*http.Response, error) {
 	err := errors.New("no edges configured")
 	// The query is left out so that all variants of a page, and writes to it,
 	// meet at the same edge.
-	for _, e := range b.candidates(r.URL.EscapedPath()) {
+	for i, e := range b.candidates(r.URL.EscapedPath()) {
+		if i > 0 {
+			b.retries.Inc()
+		}
 		attempt := r.Clone(r.Context())
 		attempt.URL.Host, attempt.Host = e, e
 
@@ -129,6 +164,11 @@ func canRetry(r *http.Request, err error) bool {
 
 func (b *Balancer) setHealthy(e string, ok bool) {
 	if b.healthy[e].Swap(ok) != ok {
+		value := 0.0
+		if ok {
+			value = 1
+		}
+		b.up.WithLabelValues(e).Set(value)
 		b.logger.Warn("edge health changed", "edge", e, "healthy", ok)
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/pelinkrkmz/minicdn/internal/cache"
+	"github.com/prometheus/client_golang/prometheus"
 )
 
 type env struct {
@@ -21,11 +22,12 @@ type env struct {
 	now  time.Time
 
 	handler *Handler
+	reg     *prometheus.Registry
 }
 
 func setup(t *testing.T, origin http.HandlerFunc) *env {
 	t.Helper()
-	e := &env{t: t, now: time.Now()}
+	e := &env{t: t, now: time.Now(), reg: prometheus.NewRegistry()}
 	o := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		e.hits.Add(1)
 		origin(w, r)
@@ -35,7 +37,7 @@ func setup(t *testing.T, origin http.HandlerFunc) *env {
 	clock := func() time.Time { return e.now }
 	e.handler = New(Config{
 		Origin: u, Cache: cache.New(1<<20, clock), MaxObjectBytes: 1000,
-		Now: clock, Logger: slog.New(slog.DiscardHandler),
+		Now: clock, Logger: slog.New(slog.DiscardHandler), Metrics: e.reg,
 	})
 	s := httptest.NewServer(e.handler)
 	t.Cleanup(s.Close)

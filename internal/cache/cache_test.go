@@ -73,6 +73,9 @@ func TestEvictsLeastRecentlyUsed(t *testing.T) {
 			t.Errorf("%s: got %v, want %v", key, got, want)
 		}
 	}
+	if n := c.Evictions(); n != 1 {
+		t.Errorf("evictions = %d, want 1", n)
+	}
 }
 
 func TestReplaceAndDeleteKeepAccounting(t *testing.T) {

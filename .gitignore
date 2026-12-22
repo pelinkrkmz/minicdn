@@ -5,3 +5,5 @@ bin/
 *.out
 # personal study notes
 notlar/
+# downloaded Prometheus and Grafana
+.tools/

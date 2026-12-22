@@ -15,6 +15,7 @@ import (
 
 	"github.com/pelinkrkmz/minicdn/internal/cache"
 	"github.com/pelinkrkmz/minicdn/internal/edge"
+	"github.com/pelinkrkmz/minicdn/internal/metrics"
 	"github.com/pelinkrkmz/minicdn/internal/purge"
 	"github.com/redis/go-redis/v9"
 )
@@ -36,6 +37,7 @@ func run() error {
 	name := flag.String("name", "", "node name for the X-Edge header (default: listen address)")
 	behindLB := flag.Bool("behind-lb", false, "trust X-Forwarded-For; only if clients cannot reach this edge directly")
 	redisAddr := flag.String("redis", "", "Redis address for cluster-wide purges (empty = disabled)")
+	metricsAddr := flag.String("metrics", "", "address for Prometheus metrics (empty = disabled); keep it private")
 	flag.Parse()
 	if *name == "" {
 		*name = *addr
@@ -49,6 +51,7 @@ func run() error {
 		return errors.New("-origin must be an absolute http(s) URL")
 	}
 
+	reg := metrics.NewRegistry()
 	handler := edge.New(edge.Config{
 		Name:           *name,
 		BehindLB:       *behindLB,
@@ -57,6 +60,7 @@ func run() error {
 		MaxObjectBytes: *objectMB << 20,
 		DefaultTTL:     *defaultTTL,
 		StaleIfError:   *staleIfError,
+		Metrics:        reg,
 	})
 	srv := &http.Server{
 		Addr:              *addr,
@@ -68,6 +72,9 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	if *metricsAddr != "" {
+		go metrics.Serve(ctx, *metricsAddr, reg)
+	}
 	if *redisAddr != "" {
 		rdb := redis.NewClient(&redis.Options{Addr: *redisAddr})
 		defer rdb.Close()

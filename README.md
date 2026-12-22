@@ -3,7 +3,7 @@
 A small content delivery network written in Go, built to learn how CDNs work
 from the inside: caching, origin protection, distribution and observability.
 
-**Status:** stage 3 of 5. A cluster of caching edges behind a load balancer works today.
+**Status:** stage 4 of 5. A monitored cluster of caching edges behind a load balancer works today.
 
 ```
                           ┌──> edge1 ──┐
@@ -76,6 +76,26 @@ effect, it is not a throughput benchmark. Reproduce it with
 - **Redis is not in the request path.** If it is down, the CDN keeps serving
   and only purges are delayed.
 
+## Monitoring
+
+The edges and the load balancer expose Prometheus metrics on separate, private
+ports (9100-9103). To see them in Grafana, unpack
+[Prometheus](https://prometheus.io/download/) into `.tools/prometheus` and
+[Grafana OSS](https://grafana.com/grafana/download?edition=oss) into
+`.tools/grafana` (no installation or Docker needed), then:
+
+```
+go run ./cmd/demo -monitor
+```
+
+Open http://127.0.0.1:3000, type `start traffic` in the demo and break things.
+The dashboard is provisioned from [`deploy/grafana`](deploy/grafana).
+
+- **Paths are not a metric label.** Each distinct value creates a time series,
+  so anyone requesting random URLs could exhaust Prometheus.
+- **Common series start at zero.** `rate()` cannot see the first increase of a
+  series that appears with a value, and the first burst would be missing.
+
 ## What the edge does
 
 - LRU cache limited by **bytes**, not by number of objects.
@@ -120,7 +140,7 @@ effect, it is not a throughput benchmark. Reproduce it with
 - [x] 1. Edge cache
 - [x] 2. Origin shielding: request coalescing, stale-if-error
 - [x] 3. Multiple edges: consistent hashing, failover, purge over Redis
-- [ ] 4. Prometheus metrics and a Grafana dashboard
+- [x] 4. Prometheus metrics and a Grafana dashboard
 - [ ] 5. CI, load tests and a comparison with NGINX
 
 ## Tests

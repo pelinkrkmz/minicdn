@@ -14,12 +14,14 @@ import (
 	"time"
 
 	"github.com/pelinkrkmz/minicdn/internal/lb"
+	"github.com/pelinkrkmz/minicdn/internal/metrics"
 )
 
 func main() {
 	addr := flag.String("addr", "127.0.0.1:8000", "listen address")
 	edges := flag.String("edges", "127.0.0.1:8081,127.0.0.1:8082,127.0.0.1:8083", "comma-separated edge addresses")
 	maxConns := flag.Int("max-conns", 128, "maximum connections per edge")
+	metricsAddr := flag.String("metrics", "", "address for Prometheus metrics (empty = disabled); keep it private")
 	flag.Parse()
 
 	nodes := strings.Split(*edges, ",")
@@ -29,7 +31,11 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	b := lb.New(nodes, *maxConns, slog.Default())
+	reg := metrics.NewRegistry()
+	b := lb.New(nodes, *maxConns, slog.Default(), reg)
+	if *metricsAddr != "" {
+		go metrics.Serve(ctx, *metricsAddr, reg)
+	}
 	go b.CheckHealth(ctx, time.Second)
 
 	srv := &http.Server{Addr: *addr, Handler: b, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second}
