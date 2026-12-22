@@ -33,6 +33,31 @@ func TestExpiry(t *testing.T) {
 	}
 }
 
+func TestStaleAndHoldOff(t *testing.T) {
+	clk := &clock{time.Unix(1000, 0)}
+	c := New(10_000, clk.now)
+	e := entry(clk, 10, 5*time.Second)
+	e.StaleUntil = clk.t.Add(60 * time.Second)
+	c.Set("a", e)
+
+	expect := func(at int64, want Result) {
+		t.Helper()
+		clk.t = time.Unix(1000+at, 0)
+		if _, got := c.Get("a"); got != want {
+			t.Errorf("after %ds: got %v, want %v", at, got, want)
+		}
+	}
+	expect(4, Hit)
+	expect(5, Stale)
+	c.HoldOff("a", &Entry{}, clk.t.Add(time.Hour)) // a different entry: ignored
+	expect(6, Stale)
+	c.HoldOff("a", e, clk.t.Add(5*time.Second))
+	expect(10, StaleHeld)
+	expect(11, Stale)
+	expect(60, Expired)
+	expect(60, Miss)
+}
+
 func TestEvictsLeastRecentlyUsed(t *testing.T) {
 	clk := &clock{time.Unix(1000, 0)}
 	one := sizeOf("a", entry(clk, 100, time.Minute))

@@ -30,6 +30,7 @@ func run() error {
 	cacheMB := flag.Int64("cache-mb", 64, "cache size in MiB")
 	objectMB := flag.Int64("max-object-mb", 8, "largest cacheable object in MiB")
 	defaultTTL := flag.Duration("default-ttl", 0, "TTL when the origin sends no freshness info (0 = do not cache)")
+	staleIfError := flag.Duration("stale-if-error", time.Hour, "how long expired content may be served while the origin is failing")
 	flag.Parse()
 
 	u, err := url.Parse(*origin)
@@ -47,6 +48,7 @@ func run() error {
 			Cache:          cache.New(*cacheMB<<20, nil),
 			MaxObjectBytes: *objectMB << 20,
 			DefaultTTL:     *defaultTTL,
+			StaleIfError:   *staleIfError,
 		}),
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       60 * time.Second,

@@ -21,6 +21,7 @@ type Entry struct {
 	StoredAt   time.Time
 	InitialAge time.Duration // age the response already had when it reached us
 	ExpiresAt  time.Time
+	StaleUntil time.Time // until then, usable if the origin fails; zero means never
 }
 
 // Result describes the outcome of a lookup.
@@ -29,6 +30,8 @@ type Result int
 const (
 	Miss Result = iota
 	Expired
+	Stale     // expired, but usable if the origin fails
+	StaleHeld // like Stale, and the origin failed too recently to ask again
 	Hit
 )
 
@@ -36,6 +39,8 @@ type item struct {
 	key   string
 	entry *Entry
 	size  int64
+
+	retryAt time.Time // see HoldOff
 }
 
 // Cache is safe for concurrent use.
@@ -62,8 +67,8 @@ func New(maxBytes int64, now func() time.Time) *Cache {
 	}
 }
 
-// Get returns the entry for key if it is still fresh. An expired entry is
-// removed and reported as Expired.
+// Get looks up key. The entry is non-nil for Hit, Stale and StaleHeld. An entry
+// that is no longer usable at all is removed and reported as Expired.
 func (c *Cache) Get(key string) (*Entry, Result) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -73,12 +78,33 @@ func (c *Cache) Get(key string) (*Entry, Result) {
 		return nil, Miss
 	}
 	it := el.Value.(*item)
-	if !c.now().Before(it.entry.ExpiresAt) {
+	now := c.now()
+	fresh := now.Before(it.entry.ExpiresAt)
+	if !fresh && !now.Before(it.entry.StaleUntil) {
 		c.remove(el)
 		return nil, Expired
 	}
 	c.order.MoveToFront(el)
-	return it.entry, Hit
+	switch {
+	case fresh:
+		return it.entry, Hit
+	case now.Before(it.retryAt):
+		return it.entry, StaleHeld
+	default:
+		return it.entry, Stale
+	}
+}
+
+// HoldOff makes Get report StaleHeld until t. It does nothing if e has been
+// replaced or removed in the meantime.
+func (c *Cache) HoldOff(key string, e *Entry, t time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if el, ok := c.items[key]; ok {
+		if it := el.Value.(*item); it.entry == e {
+			it.retryAt = t
+		}
+	}
 }
 
 // Set stores e, evicting the least recently used entries to make room. It

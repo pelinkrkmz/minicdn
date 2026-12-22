@@ -28,7 +28,7 @@ func canLookup(r *http.Request) bool {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		return false
 	}
-	if r.ContentLength != 0 || r.Header.Get("Authorization") != "" {
+	if r.ContentLength != 0 || r.Header.Get("Authorization") != "" || r.Header.Get("Upgrade") != "" {
 		return false
 	}
 	_, noStore := directives(r.Header)["no-store"]
@@ -83,6 +83,32 @@ func freshness(resp *http.Response, now time.Time, defaultTTL time.Duration) (tt
 		return min(expires.Sub(date), maxTTL) - age, age
 	}
 	return defaultTTL - age, age
+}
+
+// staleGrace returns how long past its expiry a response may still be served
+// when the origin fails. RFC 9111 (section 4.2.4) forbids it for the directives
+// below; otherwise stale-if-error (RFC 5861) overrides the default.
+func staleGrace(h http.Header, defaultGrace time.Duration) time.Duration {
+	cc := directives(h)
+	for _, d := range []string{"must-revalidate", "proxy-revalidate", "s-maxage"} {
+		if _, ok := cc[d]; ok {
+			return 0
+		}
+	}
+	if v, ok := cc["stale-if-error"]; ok {
+		return seconds(v)
+	}
+	return defaultGrace
+}
+
+// isOriginFailure lists the statuses for which a stale copy is preferable.
+func isOriginFailure(status int) bool {
+	switch status {
+	case http.StatusInternalServerError, http.StatusBadGateway,
+		http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return true
+	}
+	return false
 }
 
 // seconds parses a delta-seconds value; anything malformed counts as zero.

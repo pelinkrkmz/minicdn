@@ -172,14 +172,9 @@ func TestTruncatedBodyIsNotStored(t *testing.T) {
 		}
 		io.WriteString(w, "partial")
 	})
-	// The edge must signal the failure by cutting the client connection too.
-	resp, err := http.Get(e.url + "/a")
-	if err == nil {
-		_, err = io.ReadAll(resp.Body)
-		resp.Body.Close()
-	}
-	if err == nil {
-		t.Error("client saw a truncated response as complete")
+	resp, _ := e.do("GET", "/a")
+	if resp.StatusCode != http.StatusBadGateway {
+		t.Errorf("truncated origin response: status %d, want 502", resp.StatusCode)
 	}
 	broken.Store(false)
 	resp, _ = e.do("GET", "/a")
