@@ -15,9 +15,18 @@ bin/origin -max-age 1h 2>"$work/origin.log" & pids+=($!)
 bin/edge -addr 127.0.0.1:8081 -quiet 2>"$work/edge.log" & pids+=($!)
 nginx -p "$work" -c "$PWD/nginx.conf" 2>"$work/nginx.log" & pids+=($!)
 
-port() { if [ "$1" = MiniCDN ]; then echo 8081; else echo 8082; fi; }
+# See nginx.conf for the variants.
+servers=(MiniCDN NGINX NGINX-nopush NGINX-nosendfile)
+port() {
+  case $1 in
+    MiniCDN) echo 8081 ;;
+    NGINX) echo 8082 ;;
+    NGINX-nopush) echo 8083 ;;
+    NGINX-nosendfile) echo 8084 ;;
+  esac
+}
 
-for server in MiniCDN NGINX; do
+for server in "${servers[@]}"; do
   for _ in $(seq 50); do
     curl -fs -o /dev/null "http://127.0.0.1:$(port $server)/ready" && continue 2
     sleep 0.2
@@ -39,15 +48,16 @@ echo
 echo "### Cache hits"
 echo
 echo "wrk, $CONNECTIONS connections, median of $ROUNDS rounds of ${DURATION}s, taking turns."
+echo "NGINX uses \`sendfile\`; the variants add \`tcp_nopush\` or turn \`sendfile\` off."
 echo
 echo "| Object | Server | Requests/s | Median latency | p99 latency |"
 echo "|---|---|---:|---:|---:|"
 for size in 1000 100000; do
-  for server in MiniCDN NGINX; do # fill the cache
+  for server in "${servers[@]}"; do # fill the cache
     curl -fs -o /dev/null "http://127.0.0.1:$(port $server)/bytes/$size"
   done
   for round in $(seq "$ROUNDS"); do
-    for server in MiniCDN NGINX; do
+    for server in "${servers[@]}"; do
       f="$work/$server.$size"
       wrk -t2 -c"$CONNECTIONS" -d"${DURATION}s" --latency \
         "http://127.0.0.1:$(port $server)/bytes/$size" >"$f.$round"
@@ -60,7 +70,7 @@ for size in 1000 100000; do
       ms "$(awk '$1 == "99%" { print $2 }' "$f.$round")" >>"$f.p99"
     done
   done
-  for server in MiniCDN NGINX; do
+  for server in "${servers[@]}"; do
     f="$work/$server.$size"
     printf '| %d KB | %s | %.0f | %s ms | %s ms |\n' $((size / 1000)) "$server" \
       "$(median "$f.rps")" "$(median "$f.p50")" "$(median "$f.p99")"
