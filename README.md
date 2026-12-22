@@ -1,5 +1,7 @@
 # MiniCDN
 
+[![CI](https://github.com/pelinkrkmz/minicdn/actions/workflows/ci.yml/badge.svg)](https://github.com/pelinkrkmz/minicdn/actions/workflows/ci.yml)
+
 A small content delivery network written in Go, built to learn how CDNs work
 from the inside: caching, origin protection, distribution and observability.
 
@@ -139,8 +141,8 @@ The dashboard is provisioned from [`deploy/grafana`](deploy/grafana).
   edges by a failover live until their TTL ends or they are purged.
 - **The load balancer is a single point of failure** here. Real CDNs use DNS or
   anycast in front of several.
-- **The demo and tests use miniredis**, an in-memory substitute, not a real
-  Redis server.
+- **The demo uses miniredis**, an in-memory substitute for Redis. The outage
+  tests do too; the delivery test also runs against a real Redis in CI.
 
 ## Roadmap
 
@@ -150,8 +152,13 @@ The dashboard is provisioned from [`deploy/grafana`](deploy/grafana).
 - [x] 4. Prometheus metrics and a Grafana dashboard
 - [ ] 5. CI, load tests and a comparison with NGINX
 
-## Tests
+## Tests and benchmark
 
 ```
-go test ./...
+go test ./...          # add -race if a C compiler is installed
 ```
+
+CI runs them with the race detector. The
+[Benchmark workflow](.github/workflows/bench.yml) compares one edge with NGINX
+doing the same job ([configuration](bench/nginx.conf), [script](bench/run.sh))
+on a Linux runner and writes the results to the run's summary.

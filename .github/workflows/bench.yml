@@ -1,0 +1,25 @@
+name: Benchmark
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["bench/**", ".github/workflows/bench.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  nginx:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: sudo apt-get update && sudo apt-get install -y nginx-light wrk
+      - run: sudo systemctl stop nginx || true
+      - run: go build -o bench/bin/ ./cmd/...
+      - name: Compare
+        shell: bash # enables pipefail, so a failing script fails the job
+        run: bash bench/run.sh | tee -a "$GITHUB_STEP_SUMMARY"

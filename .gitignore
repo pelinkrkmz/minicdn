@@ -7,3 +7,4 @@ bin/
 notlar/
 # downloaded Prometheus and Grafana
 .tools/
+bench/bin/

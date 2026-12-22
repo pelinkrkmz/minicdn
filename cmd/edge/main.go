@@ -38,7 +38,11 @@ func run() error {
 	behindLB := flag.Bool("behind-lb", false, "trust X-Forwarded-For; only if clients cannot reach this edge directly")
 	redisAddr := flag.String("redis", "", "Redis address for cluster-wide purges (empty = disabled)")
 	metricsAddr := flag.String("metrics", "", "address for Prometheus metrics (empty = disabled); keep it private")
+	quiet := flag.Bool("quiet", false, "do not log every request")
 	flag.Parse()
+	if *quiet {
+		slog.SetLogLoggerLevel(slog.LevelWarn)
+	}
 	if *name == "" {
 		*name = *addr
 	}
