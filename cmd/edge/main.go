@@ -1,0 +1,71 @@
+// Command edge runs one caching edge node in front of an origin.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/pelinkrkmz/minicdn/internal/cache"
+	"github.com/pelinkrkmz/minicdn/internal/edge"
+)
+
+func main() {
+	if err := run(); err != nil {
+		slog.Error("edge stopped", "err", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	addr := flag.String("addr", "127.0.0.1:8080", "listen address")
+	origin := flag.String("origin", "http://127.0.0.1:9000", "origin base URL")
+	cacheMB := flag.Int64("cache-mb", 64, "cache size in MiB")
+	objectMB := flag.Int64("max-object-mb", 8, "largest cacheable object in MiB")
+	defaultTTL := flag.Duration("default-ttl", 0, "TTL when the origin sends no freshness info (0 = do not cache)")
+	flag.Parse()
+
+	u, err := url.Parse(*origin)
+	if err != nil {
+		return err
+	}
+	if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return errors.New("-origin must be an absolute http(s) URL")
+	}
+
+	srv := &http.Server{
+		Addr: *addr,
+		Handler: edge.New(edge.Config{
+			Origin:         u,
+			Cache:          cache.New(*cacheMB<<20, nil),
+			MaxObjectBytes: *objectMB << 20,
+			DefaultTTL:     *defaultTTL,
+		}),
+		ReadHeaderTimeout: 5 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	errc := make(chan error, 1)
+	go func() { errc <- srv.ListenAndServe() }()
+	slog.Info("edge listening", "addr", *addr, "origin", *origin)
+
+	select {
+	case err := <-errc:
+		return err
+	case <-ctx.Done():
+	}
+	// Let requests that are already running finish.
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return srv.Shutdown(shutdownCtx)
+}

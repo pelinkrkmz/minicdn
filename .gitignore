@@ -1,0 +1,6 @@
+bin/
+*.exe
+*.log
+*.out
+# personal study notes
+notlar/
