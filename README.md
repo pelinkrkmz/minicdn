@@ -78,6 +78,13 @@ effect, it is not a throughput benchmark. Reproduce it with
 
 ## Monitoring
 
+![Grafana dashboard during an edge crash and an origin outage](docs/dashboard.jpg)
+
+50 requests per second while things break. `edge2` crashes at 18:17:06 and its
+paths move to the other edges. At about 18:17:30 the origin goes down: `HIT` turns
+into `STALE`, and visitors keep getting their pages until it returns. Only pages
+that had never been cached fail.
+
 The edges and the load balancer expose Prometheus metrics on separate, private
 ports (9100-9103). To see them in Grafana, unpack
 [Prometheus](https://prometheus.io/download/) into `.tools/prometheus` and
