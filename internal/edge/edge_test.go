@@ -19,6 +19,8 @@ type env struct {
 	url  string
 	hits atomic.Int64
 	now  time.Time
+
+	handler *Handler
 }
 
 func setup(t *testing.T, origin http.HandlerFunc) *env {
@@ -31,10 +33,11 @@ func setup(t *testing.T, origin http.HandlerFunc) *env {
 	t.Cleanup(o.Close)
 	u, _ := url.Parse(o.URL)
 	clock := func() time.Time { return e.now }
-	s := httptest.NewServer(New(Config{
+	e.handler = New(Config{
 		Origin: u, Cache: cache.New(1<<20, clock), MaxObjectBytes: 1000,
 		Now: clock, Logger: slog.New(slog.DiscardHandler),
-	}))
+	})
+	s := httptest.NewServer(e.handler)
 	t.Cleanup(s.Close)
 	e.url = s.URL
 	return e

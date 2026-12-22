@@ -12,6 +12,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/pelinkrkmz/minicdn/internal/cache"
@@ -27,6 +28,9 @@ const (
 	statusStale     = "STALE"     // expired copy, served because the origin failed
 )
 
+// HealthPath is answered by the edge itself; the load balancer polls it.
+const HealthPath = "/.minicdn/health"
+
 const (
 	// fetchTimeout bounds a cacheable fetch, headers and body together. Other
 	// requests may be waiting for it.
@@ -37,6 +41,8 @@ const (
 )
 
 type Config struct {
+	Name           string // sent as X-Edge; empty means no header
+	BehindLB       bool   // trust X-Forwarded-For, which our load balancer sets
 	Origin         *url.URL
 	Cache          *cache.Cache
 	MaxObjectBytes int64            // larger responses are streamed but not cached
@@ -94,6 +100,13 @@ func New(cfg Config) *Handler {
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == HealthPath {
+		io.WriteString(w, "ok\n")
+		return
+	}
+	if h.cfg.Name != "" {
+		w.Header().Set("X-Edge", h.cfg.Name)
+	}
 	start := time.Now()
 	f := &fetch{client: r, key: cacheKey(r), status: statusBypass}
 
@@ -187,6 +200,16 @@ func cacheKey(r *http.Request) string {
 	return r.URL.EscapedPath() + "?" + r.URL.RawQuery
 }
 
+// Purge removes every cached object whose decoded path satisfies match, with
+// all its query strings, and returns how many there were.
+func (h *Handler) Purge(match func(path string) bool) int {
+	return h.flights.purge(func(key string) bool {
+		escaped, _, _ := strings.Cut(key, "?")
+		path, err := url.PathUnescape(escaped)
+		return err != nil || match(path)
+	})
+}
+
 func (h *Handler) serveEntry(w http.ResponseWriter, f *fetch, e *cache.Entry, status string) {
 	f.status = status
 	for k, vs := range e.Header {
@@ -208,6 +231,9 @@ func (h *Handler) rewrite(pr *httputil.ProxyRequest) {
 	// Only the client IP is added back: forwarding the client's Host, which is
 	// not in the cache key, would open the door to cache poisoning.
 	if ip, _, err := net.SplitHostPort(pr.In.RemoteAddr); err == nil {
+		if prior := pr.In.Header.Get("X-Forwarded-For"); h.cfg.BehindLB && prior != "" {
+			ip = prior + ", " + ip
+		}
 		pr.Out.Header.Set("X-Forwarded-For", ip)
 	}
 
@@ -220,7 +246,8 @@ func (h *Handler) rewrite(pr *httputil.ProxyRequest) {
 }
 
 func (h *Handler) modifyResponse(resp *http.Response) error {
-	resp.Header.Del("X-Cache") // ours is the one that counts
+	resp.Header.Del("X-Cache") // ours are the ones that count
+	resp.Header.Del("X-Edge")
 	f := fetchFrom(resp.Request.Context())
 
 	switch f.client.Method {

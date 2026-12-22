@@ -140,6 +140,21 @@ func (c *Cache) Delete(key string) bool {
 	return ok
 }
 
+// DeleteFunc removes all entries whose key satisfies match and returns how many
+// there were. It visits every key.
+func (c *Cache) DeleteFunc(match func(key string) bool) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	n := 0
+	for key, el := range c.items {
+		if match(key) {
+			c.remove(el)
+			n++
+		}
+	}
+	return n
+}
+
 // Usage returns the number of entries and the bytes they account for.
 func (c *Cache) Usage() (entries int, bytes int64) {
 	c.mu.Lock()

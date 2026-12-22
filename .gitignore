@@ -1,4 +1,5 @@
 bin/
+.minicdn-demo/
 *.exe
 *.log
 *.out

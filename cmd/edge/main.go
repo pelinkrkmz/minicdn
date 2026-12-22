@@ -15,6 +15,8 @@ import (
 
 	"github.com/pelinkrkmz/minicdn/internal/cache"
 	"github.com/pelinkrkmz/minicdn/internal/edge"
+	"github.com/pelinkrkmz/minicdn/internal/purge"
+	"github.com/redis/go-redis/v9"
 )
 
 func main() {
@@ -31,7 +33,13 @@ func run() error {
 	objectMB := flag.Int64("max-object-mb", 8, "largest cacheable object in MiB")
 	defaultTTL := flag.Duration("default-ttl", 0, "TTL when the origin sends no freshness info (0 = do not cache)")
 	staleIfError := flag.Duration("stale-if-error", time.Hour, "how long expired content may be served while the origin is failing")
+	name := flag.String("name", "", "node name for the X-Edge header (default: listen address)")
+	behindLB := flag.Bool("behind-lb", false, "trust X-Forwarded-For; only if clients cannot reach this edge directly")
+	redisAddr := flag.String("redis", "", "Redis address for cluster-wide purges (empty = disabled)")
 	flag.Parse()
+	if *name == "" {
+		*name = *addr
+	}
 
 	u, err := url.Parse(*origin)
 	if err != nil {
@@ -41,21 +49,30 @@ func run() error {
 		return errors.New("-origin must be an absolute http(s) URL")
 	}
 
+	handler := edge.New(edge.Config{
+		Name:           *name,
+		BehindLB:       *behindLB,
+		Origin:         u,
+		Cache:          cache.New(*cacheMB<<20, nil),
+		MaxObjectBytes: *objectMB << 20,
+		DefaultTTL:     *defaultTTL,
+		StaleIfError:   *staleIfError,
+	})
 	srv := &http.Server{
-		Addr: *addr,
-		Handler: edge.New(edge.Config{
-			Origin:         u,
-			Cache:          cache.New(*cacheMB<<20, nil),
-			MaxObjectBytes: *objectMB << 20,
-			DefaultTTL:     *defaultTTL,
-			StaleIfError:   *staleIfError,
-		}),
+		Addr:              *addr,
+		Handler:           handler,
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	if *redisAddr != "" {
+		rdb := redis.NewClient(&redis.Options{Addr: *redisAddr})
+		defer rdb.Close()
+		go purge.Subscribe(ctx, rdb, slog.Default(), func(p purge.Purge) { handler.Purge(p.Matches) })
+	}
 
 	errc := make(chan error, 1)
 	go func() { errc <- srv.ListenAndServe() }()

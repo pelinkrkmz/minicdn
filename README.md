@@ -3,13 +3,45 @@
 A small content delivery network written in Go, built to learn how CDNs work
 from the inside: caching, origin protection, distribution and observability.
 
-**Status:** stage 2 of 5. A single caching edge node that shields its origin works today.
+**Status:** stage 3 of 5. A cluster of caching edges behind a load balancer works today.
 
 ```
-client ──> edge (cache) ──MISS──> origin
-             │
-             └──HIT──> answered from memory
+                          ┌──> edge1 ──┐
+client ──> load balancer ─┼──> edge2 ──┼──> origin
+         (consistent hash)└──> edge3 ──┘
+                                 ▲
+             purge ──> Redis ────┘  (stream, read by every edge)
 ```
+
+## Try it
+
+Requires Go 1.27+, nothing else:
+
+```
+go run ./cmd/demo
+```
+
+This starts the whole cluster and lets you break it: type `stop edge1` or
+`stop origin` and see what happens. In a second terminal:
+
+```
+curl -i http://127.0.0.1:8000/news     # look at X-Cache and X-Edge
+go run ./cmd/purge /news               # remove it from every edge
+go run ./cmd/burst -n 1000 -url http://127.0.0.1:8000/hot
+```
+
+(On Windows use `curl.exe` in PowerShell. Git Bash rewrites `/news` into a
+Windows path.) The demo origin takes 200 ms per request and allows caching for
+10 seconds; `/account` is `private, no-store` and never cached.
+
+| `X-Cache` | Meaning |
+|---|---|
+| `HIT` | served from the edge |
+| `MISS` | not cached, fetched from the origin |
+| `EXPIRED` | the cached copy was too old, fetched again |
+| `COALESCED` | waited for an identical request already on its way to the origin |
+| `STALE` | expired copy, served because the origin is failing |
+| `BYPASS` | not eligible for the cache (e.g. `POST`, `Authorization`) |
 
 ## Origin shielding, measured
 
@@ -27,35 +59,25 @@ Three runs each, everything on one Windows laptop, demo origin with 200 ms
 latency. The stage 1 failures are connections the overloaded origin's machine
 refused; the exact number depends on the operating system. This shows the
 effect, it is not a throughput benchmark. Reproduce it with
-`go run ./cmd/burst -n 1000` while the demo below is running.
+`go run ./cmd/burst -n 1000 -url http://127.0.0.1:8000/hot` while the demo is running.
 
-## Try it
+## The cluster
 
-Requires Go 1.27+. Run each command in its own terminal:
-
-```
-go run ./cmd/origin
-go run ./cmd/edge
-curl -i http://127.0.0.1:8080/
-```
-
-The demo origin takes 200 ms per request. Repeat the `curl` and watch `X-Cache`
-change from `MISS` to `HIT`; after 10 seconds it becomes `EXPIRED`.
-Then stop the origin: the page stays up and turns `STALE`.
-`/account` is marked `private, no-store` and is never cached.
-
-| `X-Cache` | Meaning |
-|---|---|
-| `HIT` | served from the edge |
-| `MISS` | not cached, fetched from the origin |
-| `EXPIRED` | the cached copy was too old, fetched again |
-| `COALESCED` | waited for an identical request already on its way to the origin |
-| `STALE` | expired copy, served because the origin is failing |
-| `BYPASS` | not eligible for the cache (e.g. `POST`, `Authorization`) |
+- **Consistent hashing** sends each path to one edge, so objects are not cached
+  three times. Growing from 3 to 4 edges moves 22% of the keys; `hash % n`
+  would move 75% and empty most of the cache (`go test -v ./internal/ring`).
+- **Failover:** when an edge dies, its paths move to the next edge on the ring.
+  The request that discovers the failure is retried, so the visitor does not
+  notice. Writes are never sent twice once an edge may have seen them.
+- **Purge** goes through a Redis *stream*, not Pub/Sub. Pub/Sub forgets messages
+  for disconnected subscribers, and such an edge would keep serving purged
+  content. An edge here catches up from the last entry it read; if that history
+  is gone, it drops its whole cache.
+- **Redis is not in the request path.** If it is down, the CDN keeps serving
+  and only purges are delayed.
 
 ## What the edge does
 
-- Standard library only, no third-party dependencies.
 - LRU cache limited by **bytes**, not by number of objects.
 - Freshness from `s-maxage`, `max-age`, `Expires` and `Age` (RFC 9111).
 - Never stores `private`, `no-store`, `no-cache` or `Set-Cookie` responses.
@@ -84,11 +106,20 @@ Then stop the origin: the page stays up and turns `STALE`.
   headers** before going to the origin themselves. Remembering uncacheable URLs
   ("hit-for-miss") would avoid this.
 
+- **One very popular path is served by one edge.** Real CDNs replicate hot
+  objects; bounded-load hashing would be the next step.
+- **A `POST` invalidates only the edge that handled it.** Copies left on other
+  edges by a failover live until their TTL ends or they are purged.
+- **The load balancer is a single point of failure** here. Real CDNs use DNS or
+  anycast in front of several.
+- **The demo and tests use miniredis**, an in-memory substitute, not a real
+  Redis server.
+
 ## Roadmap
 
 - [x] 1. Edge cache
 - [x] 2. Origin shielding: request coalescing, stale-if-error
-- [ ] 3. Multiple edges: consistent hashing, purge over Redis
+- [x] 3. Multiple edges: consistent hashing, failover, purge over Redis
 - [ ] 4. Prometheus metrics and a Grafana dashboard
 - [ ] 5. CI, load tests and a comparison with NGINX
 

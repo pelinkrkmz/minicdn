@@ -223,3 +223,29 @@ func TestStaleNotServedWhenForbiddenOrTooOld(t *testing.T) {
 		})
 	}
 }
+
+func TestPurge(t *testing.T) {
+	e := setup(t, respond("x", "Cache-Control", "max-age=60"))
+	for _, p := range []string{"/caf%C3%A9?v=1", "/caf%C3%A9?v=2", "/other"} {
+		e.do("GET", p)
+	}
+	if n := e.handler.Purge(func(path string) bool { return path == "/café" }); n != 2 {
+		t.Errorf("purged %d objects, want 2", n)
+	}
+	resp, _ := e.do("GET", "/other")
+	e.want(resp, "HIT", 3)
+	resp, _ = e.do("GET", "/caf%C3%A9?v=1")
+	e.want(resp, "MISS", 4)
+}
+
+func TestPurgeDuringFetchKeepsOldResponseOut(t *testing.T) {
+	h, arrived, release := gated(respond("x", "Cache-Control", "max-age=60"))
+	e := setup(t, h)
+	wait := e.burst(1)
+	<-arrived
+	e.handler.Purge(func(string) bool { return true })
+	close(release)
+	wait()
+	resp, _ := e.do("GET", "/a")
+	e.want(resp, "MISS", 2)
+}

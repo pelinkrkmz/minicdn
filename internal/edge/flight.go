@@ -71,3 +71,15 @@ func (g *flights) invalidate(key string) {
 	delete(g.byKey, key)
 	g.cache.Delete(key)
 }
+
+// purge is invalidate for all keys that satisfy match.
+func (g *flights) purge(match func(key string) bool) int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for key := range g.byKey {
+		if match(key) {
+			delete(g.byKey, key)
+		}
+	}
+	return g.cache.DeleteFunc(match)
+}
