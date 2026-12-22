@@ -5,7 +5,8 @@
 A small content delivery network written in Go, built to learn how CDNs work
 from the inside: caching, origin protection, distribution and observability.
 
-**Status:** stage 4 of 5. A monitored cluster of caching edges behind a load balancer works today.
+**Status:** all five planned stages are done: a monitored cluster of caching edges
+behind a load balancer, tested in CI and benchmarked against NGINX.
 
 ```
                           ┌──> edge1 ──┐
@@ -62,6 +63,46 @@ latency. The stage 1 failures are connections the overloaded origin's machine
 refused; the exact number depends on the operating system. This shows the
 effect, it is not a throughput benchmark. Reproduce it with
 `go run ./cmd/burst -n 1000 -url http://127.0.0.1:8000/hot` while the demo is running.
+
+## Compared with NGINX
+
+One edge against NGINX 1.28 as a caching proxy, on a 4-core GitHub Actions runner
+([run](https://github.com/pelinkrkmz/minicdn/actions/runs/51105175129)).
+
+**Cache hits: NGINX is faster.** `wrk`, 64 connections, median of three 10 s rounds:
+
+| Object | Server | Requests/s | Median latency | p99 latency |
+|---|---|---:|---:|---:|
+| 1 KB | MiniCDN | 62,975 | 0.70 ms | 4.49 ms |
+| 1 KB | NGINX, `sendfile` | 65,306 | 0.70 ms | 2.96 ms |
+| 1 KB | NGINX, `sendfile` + `tcp_nopush` | 78,623 | 0.62 ms | 3.16 ms |
+| 1 KB | NGINX, no `sendfile` | **87,803** | 0.51 ms | 2.61 ms |
+| 100 KB | MiniCDN | 16,710 | 3.42 ms | 15.67 ms |
+| 100 KB | NGINX, `sendfile` | **31,486** | 1.41 ms | 4.92 ms |
+| 100 KB | NGINX, `sendfile` + `tcp_nopush` | 16,988 | 0.98 ms | 41.01 ms |
+| 100 KB | NGINX, no `sendfile` | 27,336 | 1.65 ms | 5.38 ms |
+
+Against the best NGINX setting, MiniCDN reaches 72% of the throughput for 1 KB
+objects and 53% for 100 KB.
+
+**1000 simultaneous requests for an uncached page: MiniCDN is faster.** Both send
+one request to the origin, which takes 200 ms to answer:
+
+| | Origin requests | Median | Slowest |
+|---|---:|---:|---:|
+| MiniCDN | 1 | **208 ms** | 226 ms |
+| NGINX, `proxy_cache_lock` | 1 | 511 ms | 535 ms |
+
+MiniCDN wakes the waiting requests as soon as the response arrives. The NGINX
+numbers fit a waiting request that checks the cache again every 500 ms.
+
+- **The first run was misleading.** It only had `tcp_nopush` on, and MiniCDN
+  looked almost twice as fast for 100 KB. A 41 ms p99 did not look like real work, so the
+  benchmark now measures three settings: the stall appears only with `tcp_nopush`.
+- **Compare within a run, not between runs.** GitHub assigns different CPUs; the
+  first run had a faster one and gave MiniCDN 107,727 requests/s for 1 KB.
+- Load generator, proxy and origin share the machine, over loopback and without
+  TLS. MiniCDN keeps objects in memory, NGINX in files.
 
 ## The cluster
 
@@ -150,7 +191,7 @@ The dashboard is provisioned from [`deploy/grafana`](deploy/grafana).
 - [x] 2. Origin shielding: request coalescing, stale-if-error
 - [x] 3. Multiple edges: consistent hashing, failover, purge over Redis
 - [x] 4. Prometheus metrics and a Grafana dashboard
-- [ ] 5. CI, load tests and a comparison with NGINX
+- [x] 5. CI, load tests and a comparison with NGINX
 
 ## Tests and benchmark
 
@@ -161,4 +202,5 @@ go test ./...          # add -race if a C compiler is installed
 CI runs them with the race detector. The
 [Benchmark workflow](.github/workflows/bench.yml) compares one edge with NGINX
 doing the same job ([configuration](bench/nginx.conf), [script](bench/run.sh))
-on a Linux runner and writes the results to the run's summary.
+on a Linux runner and writes the results to the run's summary
+([results](#compared-with-nginx)).
